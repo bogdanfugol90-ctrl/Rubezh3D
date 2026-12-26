@@ -1,0 +1,126 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "rubezh3d*.zip"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    container:
+      image: barichello/godot-ci:4.7
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y unzip libfontconfig1 openjdk-17-jdk
+
+      - name: Find latest project
+        run: |
+          ZIP=$(find . -maxdepth 1 -type f -name 'rubezh3d*.zip' | sort -V | tail -n 1)
+          test -n "$ZIP"
+          echo "Selected archive: $ZIP"
+          unzip -o "$ZIP" -d extracted
+          PROJECT=$(find extracted -name project.godot -print -quit)
+          test -n "$PROJECT"
+          echo "PROJECT_DIR=$(dirname "$PROJECT")" >> "$GITHUB_ENV"
+
+      - name: Configure SDK
+        run: |
+          JAVA_PATH=$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")
+          SDK_PATH="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/opt/android-sdk}}"
+
+          test -x "$JAVA_PATH/bin/java"
+          test -d "$SDK_PATH"
+
+          echo "JAVA_HOME=$JAVA_PATH" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK_PATH" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_PATH" >> "$GITHUB_ENV"
+
+          mkdir -p "$HOME/.config/godot"
+          mkdir -p "$HOME/.android"
+
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            "$JAVA_PATH/bin/keytool" -genkeypair \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android \
+              -keypass android \
+              -alias androiddebugkey \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+          cat > "$HOME/.config/godot/editor_settings-4.7.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/java_sdk_path = "$JAVA_PATH"
+          export/android/android_sdk_path = "$SDK_PATH"
+          export/android/debug_keystore = "$HOME/.android/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+
+      - name: Setup templates
+        run: |
+          mkdir -p "$HOME/.local/share/godot/export_templates"
+          if [ "$HOME" != "/root" ]; then
+            cp -r /root/.local/share/godot/export_templates/. "$HOME/.local/share/godot/export_templates/"
+          fi
+
+      - name: Create Android export preset
+        run: |
+          cat > "$PROJECT_DIR/export_presets.cfg" <<'EOF'
+          [preset.0]
+
+          name="Android"
+          platform="Android"
+          runnable=true
+          advanced_options=false
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path=""
+          script_export_mode=2
+
+          [preset.0.options]
+
+          custom_template/debug=""
+          custom_template/release=""
+          gradle_build/use_gradle_build=false
+          architectures/armeabi-v7a=false
+          architectures/arm64-v8a=true
+          architectures/x86=false
+          architectures/x86_64=false
+          version/code=1
+          version/name="1.0"
+          package/unique_name="com.rubezh.game"
+          package/name="Rubezh3D"
+          package/signed=true
+          EOF
+
+      - name: Import project
+        run: |
+          godot --headless --path "$PROJECT_DIR" --editor --import
+
+      - name: Build APK
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/build"
+          godot --headless --path "$PROJECT_DIR" --export-debug "Android" "$GITHUB_WORKSPACE/build/Rubezh3D.apk"
+          test -s "$GITHUB_WORKSPACE/build/Rubezh3D.apk"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rubezh3D-APK
+          path: build/Rubezh3D.apk
+          retention-days: 30
