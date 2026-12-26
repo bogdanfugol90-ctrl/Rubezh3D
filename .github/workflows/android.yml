@@ -17,7 +17,7 @@ jobs:
       - name: Install dependencies
         run: |
           apt-get update
-          apt-get install -y unzip libfontconfig1
+          apt-get install -y unzip libfontconfig1 openjdk-17-jdk
 
       - name: Extract project
         run: |
@@ -26,11 +26,52 @@ jobs:
           test -n "$PROJECT"
           echo "PROJECT_DIR=$(dirname "$PROJECT")" >> "$GITHUB_ENV"
 
+      - name: Configure SDK
+        run: |
+          JAVA_PATH=$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")
+          SDK_PATH="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/opt/android-sdk}}"
+
+          test -x "$JAVA_PATH/bin/java"
+          test -d "$SDK_PATH"
+
+          echo "JAVA_HOME=$JAVA_PATH" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK_PATH" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_PATH" >> "$GITHUB_ENV"
+
+          mkdir -p "$HOME/.config/godot"
+          mkdir -p "$HOME/.android"
+
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            "$JAVA_PATH/bin/keytool" -genkeypair \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android \
+              -keypass android \
+              -alias androiddebugkey \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+          cat > "$HOME/.config/godot/editor_settings-4.7.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/java_sdk_path = "$JAVA_PATH"
+          export/android/android_sdk_path = "$SDK_PATH"
+          export/android/debug_keystore = "$HOME/.android/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+
+          "$JAVA_PATH/bin/java" -version
+          ls "$SDK_PATH/build-tools"
+
       - name: Setup templates
         run: |
-          mkdir -p ~/.local/share/godot/export_templates
+          mkdir -p "$HOME/.local/share/godot/export_templates"
           if [ "$HOME" != "/root" ]; then
-            cp -r /root/.local/share/godot/export_templates/. ~/.local/share/godot/export_templates/
+            cp -r /root/.local/share/godot/export_templates/. "$HOME/.local/share/godot/export_templates/"
           fi
 
       - name: Create Android export preset
@@ -72,6 +113,7 @@ jobs:
         run: |
           mkdir -p "$GITHUB_WORKSPACE/build"
           godot --headless --path "$PROJECT_DIR" --export-debug "Android" "$GITHUB_WORKSPACE/build/Rubezh3D.apk"
+          test -s "$GITHUB_WORKSPACE/build/Rubezh3D.apk"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
